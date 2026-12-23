@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Генератор заданий «Монте-Карло: логическое выражение»</title>
+<style>
+  :root { --ink:#1d2330; --line:#c9d2e0; --soft:#f6f8fb; }
+  * { box-sizing: border-box; }
+  body { font: 15px/1.5 system-ui, "Segoe UI", Arial, sans-serif; color: var(--ink); margin: 0; background: var(--soft); }
+  header { padding: 16px 22px 12px; background: #fff; border-bottom: 1px solid var(--line); }
+  h1 { font-size: 20px; margin: 0 0 6px; }
+  .hint { color: #5a6a80; font-size: 13.5px; max-width: 960px; }
+  .bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 10px 0 2px; }
+  button { font: inherit; padding: 7px 14px; border: 1px solid #9aa7b8; border-radius: 8px; background: #fff; cursor: pointer; }
+  button:hover { background: #eef3fa; }
+  input#seed { font: inherit; padding: 6px 8px; width: 120px; border: 1px solid #9aa7b8; border-radius: 8px; }
+  main { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 18px; padding: 18px 22px 40px; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+  .card h2 { font-size: 16.5px; margin: 0 0 2px; }
+  .card .sub { color: #5a6a80; font-size: 13px; margin: 0 0 10px; }
+  .card canvas { width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; background: #fff; display: block; }
+  .task { font-size: 13.5px; margin: 10px 0 0; color: #37415a; }
+  .row { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  .ans { display: none; margin-top: 12px; border-top: 1px dashed var(--line); padding-top: 10px; }
+  .ans.open { display: block; }
+  .ans h3 { font-size: 14px; margin: 10px 0 6px; }
+  table.map { border-collapse: collapse; font-size: 12px; margin: 4px 0; }
+  table.map td, table.map th { border: 1px solid var(--line); min-width: 26px; height: 21px; text-align: center; padding: 0 4px; }
+  td.on { background: #f2b8b0; }
+  pre { background: #f2f5f9; border: 1px solid var(--line); border-radius: 8px; padding: 10px; font: 12.5px/1.45 Consolas, Menlo, monospace; overflow-x: auto; white-space: pre-wrap; margin: 6px 0; }
+  .legend { font-size: 13px; color: #44506a; }
+  .legend td { padding: 1px 10px 1px 0; white-space: nowrap; }
+  .note { font-size: 12.5px; color: #7a8698; }
+  @media print {
+    body { background: #fff; }
+    header .bar, .row, .note { display: none; }
+    main { grid-template-columns: 1fr; padding: 0; }
+    .card { page-break-after: always; border: none; border-radius: 0; }
+    .ans { display: none !important; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Генератор заданий «Метод Монте-Карло: логическое выражение»</h1>
+  <div class="hint">Поле 700×700: две окружности (r = 150, R = 300), два квадрата, две оси и две диагонали —
+    <b>5 кольцевых зон × 8 секторов = 40 областей</b>. Ученик составляет сложное логическое выражение,
+    при котором случайные точки закрашивают отмеченные красным области.
+    Четыре варианта сложности генерируются сразу; «Ответ» — карта областей, минимизированное выражение
+    и готовый код для МультиКод. Одно зерно — один и тот же набор вариантов (можно воспроизвести).</div>
+  <div class="bar">
+    <label>Зерно: <input id="seed" type="text"></label>
+    <button id="btnNew">Новый вариант</button>
+    <button id="btnReplay">Пересоздать с зерном</button>
+    <button id="btnPrint">Печать / PDF (без ответов)</button>
+  </div>
+</header>
+<main id="cards"></main>
+<script>
+'use strict';
+/* =====================================================================
+   Генератор вариантов задания «Монте-Карло» ( standalone, офлайн ).
+   Поле: |x|,|y| <= 350; окружности r=150/R=300; квадраты 300/600; оси и диагонали.
+   Область = (зона 0..4) x (сектор 0..7) — итого 40.
+   Ответ: минимизация логического выражения методом Куайна—МакКласки
+   по 8 предикатам A,B,C,D (круги/квадраты) и P,Q,S,T (полуплоскости).
+   ===================================================================== */
+
+/* ── детерминированный ПРГ (mulberry32) + хеш зерна ── */
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    var t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+function hashSeed(str) {
+  var h = 2166136261; str = String(str);
+  for (var i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+
+/* ── геометрия поля ── */
+var SZ = 700, CX = 350, CY = 350, R1 = 150, R2 = 300;
+function zoneOf(x, y) {
+  var h = Math.sqrt(x * x + y * y), m = Math.max(Math.abs(x), Math.abs(y));
+  if (h < R1) return 0;          /* внутри малой окружности            */
+  if (m < R1) return 1;          /* внутри малого квадрата             */
+  if (h < R2) return 2;          /* внутри большой окружности          */
+  if (m < R2) return 3;          /* внутри большого квадрата           */
+  return 4;                      /* снаружи всего                      */
+}
+function sectorOf(x, y) {
+  var a = Math.atan2(y, x) * 180 / Math.PI;
+  if (a < 0) a += 360;
+  return Math.floor(a / 45) % 8; /* 0 — от правой горизонтали, против часовой */
+}
+function idxOf(z, k) { return z * 8 + (((k % 8) + 8) % 8); }
+function boundaryDist(x, y) {
+  var h = Math.sqrt(x * x + y * y), m = Math.max(Math.abs(x), Math.abs(y));
+  var d = [Math.abs(h - R1), Math.abs(h - R2), Math.abs(m - R1), Math.abs(m - R2),
+           Math.abs(x), Math.abs(y), Math.abs(y - x) / Math.SQRT2, Math.abs(y + x) / Math.SQRT2];
+  return Math.min.apply(null, d);
+}
+
+/* ── генераторы вариантов ── */
+function genEasy(rng) {
+  /* 10 областей: гарантированы группа из 3 соседних и группа из 2 соседних */
+  var sel = {};
+  function freeRun(len) {
+    for (var t = 0; t < 400; t++) {
+      var cells = [];
+      if (rng() < 0.5) {
+        var z = Math.floor(rng() * 5), k0 = Math.floor(rng() * 8);
+        for (var j = 0; j < len; j++) cells.push(idxOf(z, k0 + j));
+      } else {
+        var k = Math.floor(rng() * 8), z0 = Math.floor(rng() * (5 - len + 1));
+        for (var j2 = 0; j2 < len; j2++) cells.push(idxOf(z0 + j2, k));
+      }
+      if (!cells.some(function (c) { return sel[c]; })) {
+        cells.forEach(function (c) { sel[c] = 1; });
+        return;
+      }
+    }
+  }
+  freeRun(3); freeRun(2);
+  var guard = 0;
+  while (Object.keys(sel).length < 10 && guard++ < 2000) {
+    var c2 = Math.floor(rng() * 40);
+    if (!sel[c2]) sel[c2] = 1;
+  }
+  return { sel: sel };
+}
+function genPairs(rng) {
+  /* 12 областей = 6 пар: соседние либо симметричные (оси/центр) */
+  var sel = {}, pairs = [], types = ['adj', 'mx', 'my', 'c'], guard = 0;
+  while (pairs.length < 6 && guard++ < 2000) {
+    var z = Math.floor(rng() * 5), k = Math.floor(rng() * 8);
+    var t = types[Math.floor(rng() * types.length)], a, b;
+    if (t === 'adj') {
+      if (rng() < 0.5) { a = idxOf(z, k); b = idxOf(z, k + 1); }
+      else { if (z > 3) continue; a = idxOf(z, k); b = idxOf(z + 1, k); }
+    } else if (t === 'mx') { a = idxOf(z, k); b = idxOf(z, 7 - k); }        /* симметрия отн. оси x */
+    else if (t === 'my') { a = idxOf(z, k); b = idxOf(z, (11 - k) % 8); }   /* симметрия отн. оси y */
+    else { a = idxOf(z, k); b = idxOf(z, k + 4); }                          /* центральная           */
+    if (a === b || sel[a] || sel[b]) continue;
+    sel[a] = 1; sel[b] = 1; pairs.push([a, b, t]);
+  }
+  return { sel: sel, pairs: pairs };
+}
+function genRandom(rng, n) {
+  var all = [], i;
+  for (i = 0; i < 40; i++) all.push(i);
+  for (var j = all.length - 1; j > 0; j--) {
+    var t = Math.floor(rng() * (j + 1)); var tmp = all[j]; all[j] = all[t]; all[t] = tmp;
+  }
+  var sel = {};
+  all.slice(0, n).forEach(function (c) { sel[c] = 1; });
+  return { sel: sel };
+}
+
+/* ── минимизация: Куайн—МакКласки по 8 предикатам ──
+   биты: A=1 B=2 C=4 D=8 P=16 Q=32 S=64 T=128
+   зоны (фактические значения предикатов точки зоны):
+   z0=1111  z1=0111  z2=0011  z3=0001  z4=0000  (A→B→C→D по включению)
+   секторы: k0=1011 k1=1111 k2=0111 k3=0110 k4=0010 k5=0000 k6=1000 k7=1001 (P,Q,S,T) */
+var ZBITS = [15, 14, 12, 8, 0];
+var KBITS = [176, 240, 224, 96, 64, 0, 16, 144];
+function popcount(x) { var n = 0; while (x) { x &= x - 1; n++; } return n; }
+function minimize(sel) {
+  var minterms = [], possible = {}, z, k, s2;
+  for (z = 0; z < 5; z++) for (k = 0; k < 8; k++) {
+    var s = ZBITS[z] + KBITS[k];
+    possible[s] = 1;
+    if (sel[z * 8 + k]) minterms.push(s);
+  }
+  var start = [];
+  for (s2 = 0; s2 < 256; s2++) if (!possible[s2]) start.push(s2);   /* невозможные — don't care */
+  minterms.forEach(function (m) { start.push(m); });
+  var cur = start.map(function (sv) { return { mask: 255, bits: sv }; });
+  var primes = [];
+  while (cur.length) {
+    var used = [], nxt = [], seen = {}, i, j;
+    for (i = 0; i < cur.length; i++) {
+      for (j = i + 1; j < cur.length; j++) {
+        if (cur[i].mask !== cur[j].mask) continue;
+        var d = cur[i].bits ^ cur[j].bits;
+        if (d && (d & (d - 1)) === 0) {
+          var key = (cur[i].mask & ~d) + ':' + (cur[i].bits & ~d);
+          if (!seen[key]) { seen[key] = 1; nxt.push({ mask: cur[i].mask & ~d, bits: cur[i].bits & ~d }); }
+          used[i] = used[j] = 1;
+        }
+      }
+    }
+    for (i = 0; i < cur.length; i++) if (!used[i]) primes.push(cur[i]);
+    cur = nxt;
+  }
+  function covers(p, m) { return (m & p.mask) === (p.bits & p.mask); }
+  var chosen = [], uncovered = minterms.slice();
+  while (uncovered.length) {
+    var best = -1, bestScore = -1;
+    for (var pi = 0; pi < primes.length; pi++) {
+      var n = 0;
+      for (var mi = 0; mi < uncovered.length; mi++) if (covers(primes[pi], uncovered[mi])) n++;
+      if (!n) continue;
+      var score = n * 100 - popcount(primes[pi].mask);
+      if (score > bestScore) { bestScore = score; best = pi; }
+    }
+    if (best < 0) break;
+    chosen.push(primes[best]);
+    uncovered = uncovered.filter(function (m) { return !covers(primes[best], m); });
+  }
+  var final = [];
+  chosen.forEach(function (p, ix) {
+    var others = chosen.filter(function (o, ox) { return ox !== ix; });
+    if (minterms.some(function (m) { return covers(p, m) && !others.some(function (o) { return covers(o, m); }); }))
+      final.push(p);
+  });
+  final.sort(function (a, b) { return popcount(b.mask) - popcount(a.mask); });
+  return final;
+}
+
+/* ── текст выражений ── */
+var VARN = ['A', 'B', 'C', 'D', 'P', 'Q', 'S', 'T'];
+var VARPY = ['hypot(x, y) < r', '(abs(x) < r) and (abs(y) < r)', 'hypot(x, y) < R',
+             '(abs(x) < R) and (abs(y) < R)', 'x > 0', 'y > 0', 'y > x', 'y > -x'];
+var VARRU = ['внутри малой окружности', 'внутри малого квадрата', 'внутри большой окружности',
+             'внутри большого квадрата', 'правая полуплоскость', 'верхняя полуплоскость',
+             'выше диагонали y = x', 'выше диагонали y = -x'];
+function impNamed(p) {
+  var parts = [];
+  for (var i = 0; i < 8; i++) if (p.mask & (1 << i))
+    parts.push((p.bits & (1 << i)) ? VARN[i] : '\u00AC' + VARN[i]);
+  return parts.join(' \u2227 ');
+}
+function impPy(p) {
+  var parts = [];
+  for (var i = 0; i < 8; i++) if (p.mask & (1 << i)) {
+    var lit = (p.bits & (1 << i)) ? VARPY[i] : 'not (' + VARPY[i] + ')';
+    parts.push('(' + lit + ')');
+  }
+  return parts.join(' and ');
+}
+function sketch(title, seed, implicants) {
+  var L = [];
+  L.push('# ' + title + ' (зерно ' + seed + ') — ответ для учителя');
+  L.push('# Метод Монте-Карло: случайные точки закрашивают области логического выражения');
+  L.push('r = 150');
+  L.push('# радиус малой окружности (и половина стороны малого квадрата)');
+  L.push('R = 300');
+  L.push('# радиус большой окружности (и половина стороны большого квадрата)');
+  L.push('');
+  L.push('def hypot(x, y):');
+  L.push('    # расстояние от центра поля');
+  L.push('    return sqrt(x * x + y * y)');
+  L.push('');
+  L.push('def drawLines():');
+  L.push('    # разметка поля: квадраты, окружности, оси, диагонали');
+  L.push('    stroke(0)');
+  L.push('    strokeWeight(1)');
+  L.push('    rect(width / 2 - R, height / 2 - R, R * 2, R * 2)');
+  L.push('    # большой квадрат');
+  L.push('    circle(width / 2, height / 2, R * 2)');
+  L.push('    # большая окружность');
+  L.push('    rect(width / 2 - r, height / 2 - r, r * 2, r * 2)');
+  L.push('    # малый квадрат');
+  L.push('    circle(width / 2, height / 2, r * 2)');
+  L.push('    # малая окружность');
+  L.push('    line(width / 2, 0, width / 2, height)');
+  L.push('    # вертикальная ось');
+  L.push('    line(0, height / 2, width, height / 2)');
+  L.push('    # горизонтальная ось');
+  L.push('    line(0, 0, width, height)');
+  L.push('    # главная диагональ');
+  L.push('    line(width, 0, 0, height)');
+  L.push('    # побочная диагональ');
+  L.push('    stroke(255, 0, 0)');
+  L.push('    # дальше рисуем красным');
+  L.push('');
+  L.push('def setup():');
+  L.push('    size(700, 700)');
+  L.push('    # размер окна');
+  L.push('    background(255)');
+  L.push('    noFill()');
+  L.push('');
+  L.push('def draw():');
+  L.push('    stroke(random(150, 255), 0, 0)');
+  L.push('    # случайный красный оттенок');
+  L.push('    strokeWeight(2)');
+  L.push('    for i in range(3000):');
+  L.push('        # 3000 случайных точек за кадр — метод Монте-Карло');
+  L.push('        x = random(-width / 2, width / 2)');
+  L.push('        # координата точки по x');
+  L.push('        y = random(-height / 2, height / 2)');
+  L.push('        # координата точки по y');
+  var bs = implicants.map(function (p, i2) { return 'b' + (i2 + 1); });
+  implicants.forEach(function (p, i2) {
+    L.push('        ' + bs[i2] + ' = ' + impPy(p));
+    L.push('        # группа условий ' + (i2 + 1));
+  });
+  L.push('        b = ' + bs.map(function (b) { return '(' + b + ')'; }).join(' or '));
+  L.push('        # сложное логическое выражение — закрашивает заданные области');
+  L.push('        if b:');
+  L.push('            point(x + width / 2, height / 2 - y)');
+  L.push('            # рисуем точку (ось y переворачиваем, как в компьютерной графике)');
+  L.push('    drawLines()');
+  return L.join('\n');
+}
+
+/* ── отрисовка картинки-задания ── */
+function render(canvas, sel, labelPos) {
+  var ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, SZ, SZ);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, SZ, SZ);
+  /* заливка выбранных областей (клетками 2×2 — сам метод: проверка точки) */
+  ctx.fillStyle = 'rgba(235, 110, 100, 0.55)';
+  var st = 2;
+  for (var py = 0; py < SZ; py += st) {
+    for (var px = 0; px < SZ; px += st) {
+      var x = px + st / 2 - CX, y = CY - (py + st / 2);
+      if (sel[idxOf(zoneOf(x, y), sectorOf(x, y))]) ctx.fillRect(px, py, st, st);
+    }
+  }
+  /* границы поля */
+  ctx.strokeStyle = '#20242c'; ctx.lineWidth = 1.6;
+  ctx.strokeRect(50, 50, 600, 600);
+  ctx.beginPath(); ctx.arc(350, 350, 300, 0, Math.PI * 2); ctx.stroke();
+  ctx.strokeRect(200, 200, 300, 300);
+  ctx.beginPath(); ctx.arc(350, 350, 150, 0, Math.PI * 2); ctx.stroke();
+  [[350, 0, 350, 700], [0, 350, 700, 350], [0, 0, 700, 700], [700, 0, 0, 700]].forEach(function (l) {
+    ctx.beginPath(); ctx.moveTo(l[0], l[1]); ctx.lineTo(l[2], l[3]); ctx.stroke();
+  });
+  /* подписи: зоны вдоль луча 40°, секторы на биссектрисах */
+  ctx.font = 'bold 13px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+  function label(x, y, t, col) {
+    ctx.lineWidth = 3.5; ctx.strokeStyle = 'rgba(255,255,255,0.92)';
+    ctx.strokeText(t, x, y);
+    ctx.fillStyle = col; ctx.fillText(t, x, y);
+    if (labelPos) labelPos.push({ x: x, y: y });
+  }
+  var a40 = 40 * Math.PI / 180;
+  [[75, '1'], [173, '2'], [248, '3'], [345, '4'], [420, '5']].forEach(function (zr) {
+    label(CX + zr[0] * Math.cos(a40), CY - zr[0] * Math.sin(a40), zr[1], '#2a6b2a');
+  });
+  for (var k = 0; k < 8; k++) {
+    var a = (22.5 + 45 * k) * Math.PI / 180;
+    label(CX + 333 * Math.cos(a), CY - 333 * Math.sin(a), String(k + 1), '#7a2a6b');
+  }
+}
+
+/* ── сборка страницы ── */
+var VARIANTS = [
+  { id: 'easy',   title: 'Простое',            desc: '10 областей; есть группа из 3 соседних и группа из 2 соседних', gen: genEasy },
+  { id: 'pairs',  title: 'Среднее (пары)',     desc: '12 областей — 6 пар (соседние или симметричные)',               gen: genPairs },
+  { id: 'rand10', title: 'Среднее (случайные)', desc: '10 случайных областей',                                         gen: function (r) { return genRandom(r, 10); } },
+  { id: 'hard',   title: 'Сложное',            desc: '20 случайных областей',                                          gen: function (r) { return genRandom(r, 20); } }
+];
+window.__MC = { variants: [], labelPos: [], seed: '' };
+window.__MC.zoneSectorIdx = function (x, y) { return idxOf(zoneOf(x, y), sectorOf(x, y)); };
+window.__MC.boundaryDist = boundaryDist;
+window.__MC.exprAt = function (vi, x, y) {
+  var v = this.variants[vi];
+  var h = Math.sqrt(x * x + y * y), m = Math.max(Math.abs(x), Math.abs(y));
+  var vals = [h < 150, m < 150, h < 300, m < 300, x > 0, y > 0, y > x, y > -x];
+  return v.implicants.some(function (p) {
+    for (var i = 0; i < 8; i++)
+      if ((p.mask & (1 << i)) && vals[i] !== !!(p.bits & (1 << i))) return false;
+    return true;
+  });
+};
+
+function build(seedStr) {
+  window.__MC.seed = seedStr;
+  document.getElementById('seed').value = seedStr;
+  var rng = mulberry32(hashSeed(seedStr));
+  var main = document.getElementById('cards');
+  main.innerHTML = '';
+  window.__MC.variants = [];
+  window.__MC.labelPos = [];
+  VARIANTS.forEach(function (v, vi) {
+    var res = v.gen(rng);
+    var sel = res.sel;
+    var imp = minimize(sel);
+    window.__MC.variants.push({ id: v.id, sel: sel, implicants: imp, pairs: res.pairs || null });
+
+    var card = document.createElement('div'); card.className = 'card';
+    var h2 = document.createElement('h2'); h2.textContent = 'Вариант «' + v.title + '»';
+    var sub = document.createElement('div'); sub.className = 'sub';
+    sub.textContent = v.desc + ' · зерно ' + seedStr;
+    var cv = document.createElement('canvas'); cv.width = SZ; cv.height = SZ;
+    render(cv, sel, window.__MC.labelPos);
+    var task = document.createElement('div'); task.className = 'task';
+    task.textContent = 'Задание: составьте сложное логическое выражение, закрашивающее отмеченные красным области (метод Монте-Карло). Зоны 1–5 — от центра, секторы 1–8 — от правой горизонтали против часовой стрелки.';
+    var row = document.createElement('div'); row.className = 'row';
+    var bAns = document.createElement('button'); bAns.textContent = 'Ответ';
+    var bPng = document.createElement('button'); bPng.textContent = 'Скачать PNG';
+    row.appendChild(bAns); row.appendChild(bPng);
+
+    var ans = document.createElement('div'); ans.className = 'ans';
+    var h3a = document.createElement('h3'); h3a.textContent = 'Карта областей (зоны 1–5 от центра; секторы 1–8 от правой горизонтали, против часовой)';
+    var map = document.createElement('table'); map.className = 'map';
+    var trh = document.createElement('tr'); trh.appendChild(document.createElement('th'));
+    for (var k = 0; k < 8; k++) { var th = document.createElement('th'); th.textContent = 'с' + (k + 1); trh.appendChild(th); }
+    map.appendChild(trh);
+    for (var z = 0; z < 5; z++) {
+      var tr = document.createElement('tr');
+      var thz = document.createElement('th'); thz.textContent = 'з' + (z + 1); tr.appendChild(thz);
+      for (var k2 = 0; k2 < 8; k2++) {
+        var td = document.createElement('td');
+        if (sel[z * 8 + k2]) { td.className = 'on'; td.textContent = '\u2713'; }
+        tr.appendChild(td);
+      }
+      map.appendChild(tr);
+    }
+    var h3b = document.createElement('h3'); h3b.textContent = 'Логическое выражение (минимизировано, Куайн—МакКласки)';
+    var preE = document.createElement('pre'); preE.textContent = imp.map(function (p) { return '(' + impNamed(p) + ')'; }).join(' \u2228\n');
+    var leg = document.createElement('table'); leg.className = 'legend';
+    for (var li = 0; li < 8; li++) {
+      var lr = document.createElement('tr');
+      var c1 = document.createElement('td'); c1.innerHTML = '<b>' + VARN[li] + '</b>';
+      var c2 = document.createElement('td'); c2.textContent = VARPY[li];
+      var c3 = document.createElement('td'); c3.textContent = '— ' + VARRU[li];
+      lr.appendChild(c1); lr.appendChild(c2); lr.appendChild(c3); leg.appendChild(lr);
+    }
+    var note = document.createElement('div'); note.className = 'note';
+    note.textContent = 'Ученики могут прийти к эквивалентной (не обязательно такой же) форме.';
+    var h3c = document.createElement('h3'); h3c.textContent = 'Готовый код для МультиКод (python)';
+    var preS = document.createElement('pre'); preS.textContent = sketch('Вариант «' + v.title + '»', seedStr, imp);
+    var bCp = document.createElement('button'); bCp.textContent = 'Скопировать код';
+    bCp.onclick = function () {
+      var ta = document.createElement('textarea'); ta.value = preS.textContent;
+      document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); bCp.textContent = 'Скопировано ✓'; }
+      catch (e) { bCp.textContent = 'Выделите код вручную'; }
+      document.body.removeChild(ta);
+      setTimeout(function () { bCp.textContent = 'Скопировать код'; }, 2000);
+    };
+    ans.appendChild(h3a); ans.appendChild(map);
+    ans.appendChild(h3b); ans.appendChild(preE); ans.appendChild(leg); ans.appendChild(note);
+    ans.appendChild(h3c); ans.appendChild(preS); ans.appendChild(bCp);
+
+    bAns.onclick = function () { ans.classList.toggle('open'); };
+    bPng.onclick = function () {
+      var a = document.createElement('a');
+      a.download = 'Монте-Карло_' + v.title.replace(/[^\wа-яА-ЯёЁ]+/g, '_') + '_' + seedStr + '.png';
+      a.href = cv.toDataURL('image/png');
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    };
+    card.appendChild(h2); card.appendChild(sub); card.appendChild(cv);
+    card.appendChild(task); card.appendChild(row); card.appendChild(ans);
+    main.appendChild(card);
+  });
+}
+document.getElementById('btnNew').onclick = function () { build(String(Math.floor(Math.random() * 1e9))); };
+document.getElementById('btnReplay').onclick = function () { build(document.getElementById('seed').value || '1'); };
+document.getElementById('btnPrint').onclick = function () { window.print(); };
+build('2026');
+</script>
+</body>
+</html>
